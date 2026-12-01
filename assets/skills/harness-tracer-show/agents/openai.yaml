@@ -1,0 +1,4 @@
+interface:
+  display_name: "Harness Tracer Show"
+  short_description: "打开当前项目的实时演进图与时间线"
+  default_prompt: "使用 $harness-tracer-show 打开当前项目的实时预览。"

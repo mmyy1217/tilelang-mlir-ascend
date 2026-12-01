@@ -45,3 +45,5 @@ description: 将已选定标杆的算法与实现策略移植为 TileLang 初版
 RESULT 的接收字段见 [节点结果模板](../harness-resume/assets/templates/node-result.md)。协调者检查源码/调用链和证据内容后接收；账本字段与摘要检查不证明 AICPU 已实际消除。执行者只写所属产物，协调者更新共享候选和搜索记录；本节点使用独占源码范围，不加入多 analysis 的 develop-batch。
 
 初版未达最终目标时推荐 analysis，交接当前 kernel、移植差异、性能差距和诊断数据。目标已达且交付条件齐全时直接收尾，不为流程增加分析。遵循用户停止指令；没有完成验收时只交付检查点和恢复入口。
+
+能确认代码的实际分派时，可用 `--strategy` 或 `--case-strategies` 冻结逐用例策略分配，按[候选登记说明](../harness-develop/references/evaluation-runner.md)填写。

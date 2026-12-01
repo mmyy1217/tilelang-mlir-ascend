@@ -71,3 +71,20 @@ project.json 管理项目归属；search/tree.json 管理 run/candidate/接收/b
 ## 搜索纪律
 
 较大实验前使用 `searchctl mechanisms`。add-node 的 plan 可指向 search-plan@1，记录 mechanism_id、expected、falsifier、keep、discard、simplification、prior_nodes、new_evidence 及 changed_conditions。相同机制必须覆盖已有历史并给出新依据。旧历史无需补造字段；语义归一与有价值的消融由分析者判断。
+
+## 可选白盒追踪集成（`harness-tracer`）
+
+首次开启请按 [harness-tracer-show](../../harness-tracer-show/SKILL.md) 安装固定版本并获取实时链接。以下命令用于手动绑定已有 CLI。未显式启用的项目不依赖外部工具，行为保持不变。项目需要白盒 DAG 与时间线可视化时，由当前 owner 显式启用：
+
+```bash
+python3 .agents/skills/harness-new-project/scripts/projectctl.py \
+  --workspace . --project example --owner SESSION tracing enable
+```
+
+- 建树、节点选择、run / candidate 登记、作业状态、活动、测量批次、关闭、验收或晋升落盘后，由协调脚本自动调用 `harness-tracer --dir <store_dir> --trace <trace_id> --json sync-harness --project-dir <workspace>/.workspace/<project>`（默认 `<store_dir>` 为私有目录 `.workspace/<project>/tracing`）。手动运行 preview.py（不带 --status）也会同步已有搜索树。页面刷新只读取预览数据。
+- 同步失败绝不回滚已提交的 Harness 账本，也不以 `|| true` 静默吞错：失败信息写入 `search/tracing-status.json` 并在 stderr 与 `searchctl reconcile` / `searchctl tracing-status` 中暴露，后续可直接重试 `sync-harness` 而无需重跑 NPU 作业。
+- `harness-status`、`searchctl reconcile` 与 `searchctl tracing-status` 保持严格只读，只读取 `harness_sync_state.json` 与 `search/tree.json` 水位，不执行同步或修复。
+
+`synced` 表示预览已同步当前搜索账本。启用 tracing 后，`searchctl check` 还核对当前项目所有 runs/*/RESULT.md，包括首次开启前留下的报告。发现没有对应 run 的报告时返回 1；正式收尾在 checkpoint 中确认列出的缺口。普通报告编辑不触发收尾检查。
+
+远端 sweep 每批结束后，将输出保存到对应 run 目录，再执行 `searchctl.py --workspace <root> --project <project> --owner <owner> record-measurements <run_id> <candidate_id> <workspace-relative-file>`。页面按批次展示来源。2 MiB 以内的文件随页面保存，可展开查看结构化测量或打开原文。正式排名由验收证据决定。

@@ -30,6 +30,21 @@ context 提供 workspace_root、project/run/candidate/request 身份、源码/�
 
 CPU 路径测同步后的完整调用 wall time；torch_npu 路径复用设备测量脚本。多指标诊断仍按 [上板诊断](onboard-diagnostics.md) 使用实际工具。
 
+## 候选的逐用例策略
+
+策略记录可选。能从候选源码确认实际分派时，同一策略可传 `--strategy <实际策略名>`。不同 case 使用不同策略时传 `--case-strategies <工作区相对 JSON 路径>`。例如下面的占位符分别替换为冻结 plan 的 case ID 和实际机制名。缺少依据时省略策略参数，页面显示未记录。
+
+```json
+{
+  "default": {"strategies": ["<默认分支实际策略>"]},
+  "cases": {"<case ID>": {"strategies": ["<该分支实际策略>"]}}
+}
+```
+
+每个用例的 `origins` 列出当前实现仍采用的全部优化来源候选，含保留的初版、本版新增和实际吸收的旁支；回退的来源移出列表。同一分配也可用 `--strategy NAME --origins C0 C1`。历史来源不清楚时省略 origins，矩阵显示未知。
+
+子候选可以用 `"inherit": true` 代替 default，继承显式父候选已冻结的逐用例记录。cases 中每条覆盖都是完整的策略组合与参数。新增用例必须有分配；首次为旧父候选接入时显式给出完整映射。登记工具按生产任务的 plan 展开并检查覆盖，生成带摘要的 case-strategies.json。没有 plan 的 code-only 任务可用 cases 显式列举已知用例。映射是候选对分派的声明，运行结果另由验证证据记录。
+
 ## 启动与恢复
 
 先登记 TASK，再用源码快照、构建清单与 launch 清单生成候选；初版省略 --parent：

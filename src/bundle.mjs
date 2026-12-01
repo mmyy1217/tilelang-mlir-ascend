@@ -36,6 +36,8 @@ export const SKILL_NAMES = Object.freeze([
   'harness-status',
   'harness-next',
   'harness-automatic',
+  'harness-tracer-show',
+  'harness-tracer-explain',
   'harness-archive-project',
   'harness-restore-project',
   'tilelang-ascend-generation',

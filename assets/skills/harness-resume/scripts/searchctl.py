@@ -27,6 +27,8 @@ from records import metadata
 import evidence
 import control
 import scheduler
+import case_strategies
+import tracing_hook
 from evidence import Invalid
 
 
@@ -36,8 +38,25 @@ def require(condition, message):
         raise Invalid(message)
 
 
+def require_launch_intent(result, run_id, request_id):
+    job = (result.get("control") or {}).get("jobs", {}).get(request_id, {})
+    require(run_id in result["runs"] and job.get("run_id") == run_id
+                        and job.get("status") == "intent",
+                        "Launch requires a registered run and matching request in intent state")
+
+
 def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def node_labels(title=None, optimization_category=None):
+    labels = {}
+    for key, value, limit in (("title", title, 96), ("optimization_category", optimization_category, 32)):
+        if value is not None:
+            require(nonempty(value) and len(value.strip()) <= limit and len(value.strip().splitlines()) == 1,
+                    f"{key} must be a short single line of at most {limit} characters")
+            labels[key] = value.strip()
+    return labels
 
 
 def fields(record, *names):
@@ -292,34 +311,48 @@ class Store:
         for ref in hot["evidence"]:
             self.verify_ref(ref)
 
-    def init(self, operator, task_contract, hypothesis, scope):
+    def init(self, operator, task_contract, hypothesis, scope, *, title=None, optimization_category=None):
         with self.write():
             require(not self.path.exists(), "tree already initialized")
             tree = {"schema": "operator-harness/search@1", "project_id": self.project_id, "operator": operator,
                     "task_contract": task_contract, "current_node": "N0",
                     "nodes": {"N0": {"parent": None, "hypothesis": hypothesis,
-                                      "scope": scope, "status": "open"}},
+                                      "scope": scope, "status": "open", **node_labels(title, optimization_category)}},
                     "candidates": {}, "runs": {}, "hot": {}, "cooled_inputs": [],
                     "events": []}
             self.validate(tree)
             atomic(self.path, tree)
-            return tree
+        self.publish({"op": "init"}, tree)
+        return tree
+
+    def publish(self, operation, tree, applied=True):
+        if self.legacy or operation.get("op") not in tracing_hook.TRIGGER_OPS:
+            return
+        if applied or tracing_hook.needs_sync(self, tree):
+            hook = tracing_hook.sync_after_commit(self, operation, tree)
+            if hook and hook.get("status") == "error":
+                retry = f"; retry: {hook['retry_command']}" if hook.get("retry_command") else ""
+                print(f"searchctl: tracing sync failed (ledger committed{retry}): {hook['error']}", file=sys.stderr)
 
     def apply(self, operation):
         """One idempotent, serialized operation; immutable blobs precede its index."""
+        applied = False
         with self.write(closing=operation.get("op") in ("accept", "close-run", "control-job", "control-settle", "control-pause", "release-workspace", "queue-cancel")):
             tree = self.load()
             event_id = identifier(operation["event_id"])
             for event in tree["events"]:
                 if event["operation"]["event_id"] == event_id:
                     require(event["operation"] == operation, "event ID reused with different content")
-                    return tree
-            self.mutate(tree, operation)
-            control.admission(tree, operation)
-            self.validate(tree)
-            tree["events"].append({"at": now(), "operation": deepcopy(operation)})
-            atomic(self.path, tree)
-            return tree
+                    break
+            else:
+                self.mutate(tree, operation)
+                control.admission(tree, operation)
+                self.validate(tree)
+                tree["events"].append({"at": now(), "operation": deepcopy(operation)})
+                atomic(self.path, tree)
+                applied = True
+        self.publish(operation, tree, applied)
+        return tree
 
     def mutate(self, tree, op):
         action = op["op"]
@@ -327,12 +360,40 @@ class Store:
             scheduler.apply(self, tree, op)
         elif action.startswith("control-"):
             control.apply(self, tree, op)
+        elif action == "record-measurements":
+            cid, rid = identifier(op["candidate_id"]), identifier(op["run_id"])
+            require(cid in tree["candidates"], "unknown candidate")
+            manifest = tree["candidates"][cid]["manifest"]
+            self.verify_ref(manifest)
+            producer = metadata(self.local(manifest["path"]).read_text(encoding="utf-8")).get("producer_run")
+            run = tree["runs"].get(rid, {})
+            require(run.get("candidate_id") == cid or producer == rid,
+                    "measurement run must produce or reference the candidate")
+            directory = self.workspace.local(self.project_id, f"runs/{rid}")
+            require(directory in self.local(op["source"]).parents, "measurement source must belong to this run")
+            ref = op["evidence"]
+            self.verify_ref(ref)
+            require(self.local(ref["path"]) == self.records / "knowledge/evidence" / (ref["sha256"] + ".snapshot"),
+                    "measurement evidence must identify its frozen snapshot")
+        elif action == "run-activity":
+            run_id, key = identifier(op["run_id"]), identifier(op["id"])
+            require(run_id in tree["runs"] and not settled(tree["runs"][run_id]), "activity needs an open run")
+            state = op.get("state")
+            prior = [e["operation"].get("state") for e in tree["events"]
+                     if e["operation"].get("op") == action and e["operation"].get("run_id") == run_id
+                     and e["operation"].get("id") == key]
+            if state == "start":
+                require(not prior and nonempty(op.get("label")) and len(op["label"]) <= 200,
+                        "activity start needs a new ID and a short description")
+            else:
+                require(state == "end" and prior == ["start"], "activity end needs its matching start")
         elif action == "add-node":
             key = identifier(op["id"])
             require(key not in tree["nodes"], "node already exists")
             require(op["parent"] in tree["nodes"], "unknown parent")
             fields(op, "hypothesis", "scope")
             tree["nodes"][key] = {name: op[name] for name in ("parent", "hypothesis", "scope")}
+            tree["nodes"][key].update(node_labels(op.get("title"), op.get("optimization_category")))
             tree["nodes"][key]["status"] = "open"
             if op.get("plan"):
                 ref = self.reference(op["plan"])
@@ -376,6 +437,16 @@ class Store:
                                        "parent_candidate": parent, "manifest": ref}
             producer_id = metadata(self.local(ref['path']).read_text(encoding="utf-8")).get('producer_run')
             producer = tree['runs'].get(producer_id, {})
+            declared = metadata(self.local(ref['path']).read_text())
+            if 'case_strategies' in declared or 'case_strategies_sha256' in declared:
+                rows = case_strategies.load(self, ref)
+                require(all(origin == key or origin in tree['candidates']
+                            for row in rows.values() for origin in row.get('origins', [])),
+                        'unknown strategy origin candidate')
+                ids = case_strategies.plan_ids(self, producer)
+                require(not ids or set(rows) == set(ids), 'case strategy coverage differs from evaluation plan')
+                tree['candidates'][key]['case_strategies'] = {
+                    'path': declared['case_strategies'], 'sha256': declared['case_strategies_sha256']}
             if producer.get('queue_item_id'):
                 require(not settled(producer) and not tree['scheduling']['leases'][producer_id]['released'],
                         'candidate writer run is settled or released')
@@ -832,6 +903,7 @@ class Store:
                 "closed_runs": [key for key, run in tree["runs"].items() if run.get("closure")],
                 "legacy_acceptances": [key for key, run in tree["runs"].items()
                                        if run.get("result") and not run.get("acceptance", {}).get("validation")],
+                "tracing": tracing_hook.read_status(self, tree),
                 "limitations": ["job observations and authority records are supplied by the host; Markdown STATE is not parsed"]}
 
     def review(self):
@@ -960,16 +1032,31 @@ def main():
     init = commands.add_parser("init")
     for flag in ("operator", "task-contract", "hypothesis", "scope"):
         init.add_argument("--" + flag, required=True)
+    init.add_argument("--title")
+    init.add_argument("--optimization-category")
     commands.add_parser("show")
     commands.add_parser("check")
+    preflight = commands.add_parser("remote-preflight")
+    preflight.add_argument("run_id")
+    preflight.add_argument("request_id")
+    measurements = commands.add_parser("record-measurements", help="publish a captured benchmark batch as unaccepted evidence")
+    measurements.add_argument("run_id")
+    measurements.add_argument("candidate_id")
+    measurements.add_argument("file", help="workspace-relative captured output inside the run directory")
     commands.add_parser("review")
     commands.add_parser("reconcile")
+    commands.add_parser("tracing-status")
     commands.add_parser("mechanisms")
     commands.add_parser("ready")
     commands.add_parser("freeze").add_argument("path")
     commands.add_parser("reference").add_argument("path")
     apply = commands.add_parser("apply")
     apply.add_argument("record", type=Path)
+    activity = commands.add_parser("activity", help="timestamp a coordinator-observed activity inside an open run")
+    activity.add_argument("run_id")
+    activity.add_argument("id", help="unique within this run, reuse to end or retry")
+    activity.add_argument("state", choices=("start", "end"))
+    activity.add_argument("--label", help="what is being done, required on start")
     promote = commands.add_parser("promote")
     promote.add_argument("decision", type=Path)
     promote.add_argument("--output-dir", help="default: knowledge/cooled/<project>")
@@ -980,12 +1067,33 @@ def main():
     invalidate.add_argument("--reason", required=True)
     args = parser.parse_args()
     try:
-        require(not args.legacy or args.command in ("show", "check", "review", "reconcile", "mechanisms", "reference"), "legacy mode is read-only")
+        require(not args.legacy or args.command in ("show", "check", "review", "reconcile", "tracing-status", "mechanisms", "reference"), "legacy mode is read-only")
         store = Store(args.workspace, args.project, args.owner, args.legacy)
         if args.command == "init":
-            result = store.init(args.operator, args.task_contract, args.hypothesis, args.scope)
+            result = store.init(args.operator, args.task_contract, args.hypothesis, args.scope, title=args.title,
+                                optimization_category=args.optimization_category)
         elif args.command == "apply":
             result = store.apply(read(args.record))
+        elif args.command == "record-measurements":
+            rid = identifier(args.run_id)
+            source = store.local(args.file)
+            require(source.is_relative_to(store.workspace.local(store.project_id, f"runs/{rid}")),
+                    "measurement file must belong to this run")
+            with store.write():
+                ref = store.snapshot(args.file)
+            op = dict(op="record-measurements", run_id=rid, candidate_id=args.candidate_id,
+                      source=args.file, evidence=ref)
+            op["event_id"] = "measurement-" + digest(encoded(op))
+            store.apply(op)
+            result = op
+        elif args.command == "activity":
+            event_id = "activity-" + digest(encoded([args.run_id, args.id, args.state]))
+            op = dict(event_id=event_id, op="run-activity", run_id=args.run_id, id=args.id, state=args.state)
+            if args.label:
+                require(args.state == "start", "supply the label at start")
+                op["label"] = args.label
+            tree = store.apply(op)
+            result = next(e for e in tree["events"] if e["operation"]["event_id"] == event_id)
         elif args.command == "promote":
             result = {"artifact": store.promote(read(args.decision), args.output_dir or f"knowledge/cooled/{store.project_id}")}
         elif args.command == "reference":
@@ -999,6 +1107,8 @@ def main():
             result = store.mechanisms()
         elif args.command == "reconcile":
             result = store.reconcile()
+        elif args.command == "tracing-status":
+            result = tracing_hook.read_status(store)
         elif args.command == "review":
             result = store.review()
         elif args.command == "invalidate-cooled":
@@ -1006,9 +1116,17 @@ def main():
         else:
             result = store.load()
             warnings = store.warnings(result)
+            if args.command == "remote-preflight":
+                require_launch_intent(result, args.run_id, args.request_id)
+                result = {"registered": True, "run_id": args.run_id, "request_id": args.request_id}
             if args.command == "check":
                 issues = store.audit(result)
-                result = {"valid": not issues}
+                missing = []
+                if not store.legacy and (store.workspace.load(store.project_id).get("tracing") or {}).get("enabled"):
+                    missing = store.workspace.missing_timeline_runs(store.project_id, result)
+                result = {"valid": not (issues or missing)}
+                if missing:
+                    result["missing_timeline_runs"] = missing
                 if issues:
                     result["corrupted_artifacts"] = issues
             result["cooled_warnings"] = warnings

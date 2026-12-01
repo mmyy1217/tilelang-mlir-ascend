@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -155,6 +156,7 @@ def ledger(store, spec, directory, state, receipt=None):
         tree = store.load()
         if 'control' not in tree:
             return
+        before = len(tree['events'])
         request = spec['request_id']
         reservation_id = 'job-' + request
         c = tree['control']
@@ -215,10 +217,15 @@ def ledger(store, spec, directory, state, receipt=None):
         if (job is None or job['status'] != state) and not (job is None and state == 'not_submitted'):
             path = directory / ('observation-' + state + '.json')
             if not path.exists():
+                purpose = spec.get('purpose')
+                argv = spec['argv']
+                if not purpose and len(argv) >= 4 and argv[1] == str(Path(__file__).with_name('evaluate.py').resolve()) and argv[-2] == 'worker':
+                    purpose = '执行候选评测'
                 projectctl.atomic(path, {'schema': 'operator-harness/job-observation@1',
                     'project_id': store.project_id, 'run_id': spec['run_id'], 'request_id': request,
                     'status': state, 'observed_at': datetime.now(timezone.utc).isoformat(),
                     'source': 'runctl local process supervisor',
+                    'purpose': purpose if isinstance(purpose, str) else None,
                     'process_receipt': store.reference(str((directory / 'process-receipt.json').relative_to(store.root))) if receipt else None})
             apply('control-job', id=request, status=state, reservation_id=reservation_id,
                   evidence=str(path.relative_to(store.root)), request_sha256=fingerprint)
@@ -237,10 +244,15 @@ def ledger(store, spec, directory, state, receipt=None):
                       evidence=str((directory / 'process-receipt.json').relative_to(store.root)))
         store.validate(tree)
         searchctl.atomic(store.path, tree)
+    if len(tree['events']) != before:
+        if state == 'running':
+            return tree
+        store.publish({'op': 'control-job'}, tree)
 
 
 def launch(store, spec, directory, argv, timeout, env, cwd, state, fingerprint):
     project, run, request = spec['project_id'], spec['run_id'], spec['request_id']
+    started_at = datetime.now(timezone.utc).isoformat()
     began = time.monotonic()
     process = None
     code = None
@@ -249,12 +261,18 @@ def launch(store, spec, directory, argv, timeout, env, cwd, state, fingerprint):
     stopped = False
     try:
         with (directory / 'stdout.log').open('wb') as stdout, (directory / 'stderr.log').open('wb') as stderr:
-            with store.workspace.edit(project, store.owner):
+            with store.workspace.edit(project, store.owner) as project_state:
+                if (project_state.get("tracing") or {}).get("enabled"):
+                    searchctl.require_launch_intent(store.load(), run, request)
                 process = subprocess.Popen(argv, cwd=cwd, env={**os.environ, **env}, stdout=stdout,
                                            stderr=stderr, start_new_session=True)
                 state.update(status='running', pid=process.pid, process_start=start_identity(process.pid))
                 projectctl.atomic(directory / 'state.json', state)
-            ledger(store, spec, directory, 'running')
+            running = ledger(store, spec, directory, 'running')
+            if running is not None and (project_state.get('tracing') or {}).get('enabled'):
+                # Supervise the child immediately. Rendering may outlast a short benchmark.
+                threading.Thread(target=store.publish, args=({'op': 'control-job'}, running),
+                                 name='tracing-running', daemon=False).start()
             try:
                 code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -281,6 +299,7 @@ def launch(store, spec, directory, argv, timeout, env, cwd, state, fingerprint):
     receipt = {'schema': 'operator-harness/process-receipt@1', 'project_id': project, 'run_id': run,
                'request_id': request, 'request_sha256': fingerprint, 'status': outcome,
                'exit_codes': {'process': code}, 'elapsed_seconds': time.monotonic() - began,
+               'started_at': started_at, 'ended_at': datetime.now(timezone.utc).isoformat(),
                'process_started': process is not None, 'process_stopped': stopped,
                'process_pid': process.pid if process is not None else None,
                'process_start': state.get('process_start'),

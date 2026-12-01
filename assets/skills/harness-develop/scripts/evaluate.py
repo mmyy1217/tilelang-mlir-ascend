@@ -10,9 +10,11 @@ import sys
 import time
 
 import emission
+import worker_timing
 import runctl
 from runctl import projectctl, searchctl
-from records import render
+from records import render, metadata
+import case_strategies
 
 
 def load_module(store, ref, name):
@@ -38,31 +40,34 @@ def serializable(value):
 @contextmanager
 def prepared_case(adapter, context, case):
     """Release each case on success and failure; cleanup failures invalidate the run."""
-    state = adapter.prepare(context, case)
+    with worker_timing.phase('prepare', context):
+        state = adapter.prepare(context, case)
     try:
         yield state
     finally:
-        try:
-            adapter.synchronize(state)
-        finally:
-            teardown = getattr(adapter, 'teardown', None)
-            if callable(teardown):
-                teardown(state)
+        with worker_timing.phase('cleanup', context):
+            try:
+                adapter.synchronize(state)
+            finally:
+                teardown = getattr(adapter, 'teardown', None)
+                if callable(teardown):
+                    teardown(state)
 
 
 def accuracy_case(store, adapter, reference, comparator, context, case, output):
     # A separate frame releases state AND actual/reference tensors before the next prepare.
     with prepared_case(adapter, context, case) as state:
-        expected = reference.run(state)
-        actual = adapter.run(state)
-        adapter.synchronize(state)
-        raw = emission.save(output / 'outputs.json', {'actual': serializable(actual), 'expected': serializable(expected)})
-        outputs = comparator.compare(actual, expected, case)
-        searchctl.require(isinstance(outputs, dict) and set(outputs) == set(case['outputs']) and
-                          all(type(v) is bool for v in outputs.values()), 'comparator must return all named outputs')
-        common = {key: context[key] for key in ('project_id', 'run_id', 'candidate_id', 'case_id', 'request_id', 'artifacts', 'evaluation_plan')}
-        return dict(common, schema='operator-harness/accuracy@1',
-                    raw_files=[emission.reference(store.root, raw)], outputs=outputs)
+        with worker_timing.phase('accuracy', context):
+            expected = reference.run(state)
+            actual = adapter.run(state)
+            adapter.synchronize(state)
+            raw = emission.save(output / 'outputs.json', {'actual': serializable(actual), 'expected': serializable(expected)})
+            outputs = comparator.compare(actual, expected, case)
+            searchctl.require(isinstance(outputs, dict) and set(outputs) == set(case['outputs']) and
+                              all(type(v) is bool for v in outputs.values()), 'comparator must return all named outputs')
+            common = {key: context[key] for key in ('project_id', 'run_id', 'candidate_id', 'case_id', 'request_id', 'artifacts', 'evaluation_plan')}
+            return dict(common, schema='operator-harness/accuracy@1',
+                        raw_files=[emission.reference(store.root, raw)], outputs=outputs)
 
 
 def collect_case(store, adapter, state, context, case, output):
@@ -82,34 +87,45 @@ def measured_case(store, adapter, context, case, output, data):
     result = {}
     with prepared_case(adapter, context, case) as state:
         if data['performance_kind'] != 'none':
-            if data['execution']['backend'] == 'torch_npu':
-                from torch_npu_measure import measure
-                options = adapter.measurement(state, case, output / 'measure')
-                report = measure(**options, evidence_context=context)
-                searchctl.require(report.get('status') == 'pending_guard_receipt', 'unexpected device measurement status')
-                result['performance'] = report['evidence']
-            else:
-                samples = []
-                for _ in range(case['min_samples']):
-                    adapter.synchronize(state)
-                    began = time.perf_counter_ns()
-                    actual = adapter.run(state)
-                    adapter.synchronize(state)
-                    samples.append((time.perf_counter_ns() - began) / 1e6)
-                    del actual
-                raw = emission.save(output / 'samples.json', {'metric': 'cpu_wall_ms', 'samples_ms': samples})
-                common = {key: context[key] for key in ('project_id', 'run_id', 'candidate_id', 'case_id', 'request_id', 'artifacts', 'evaluation_plan')}
-                result['performance'] = dict(common, schema='operator-harness/performance@1',
-                    metric='cpu_wall_ms', raw_files=[emission.reference(store.root, raw)], samples_ms=samples)
+            with worker_timing.phase('benchmark', context):
+                if data['execution']['backend'] == 'torch_npu':
+                    from torch_npu_measure import measure
+                    options = adapter.measurement(state, case, output / 'measure')
+                    report = measure(**options, evidence_context=context)
+                    searchctl.require(report.get('status') == 'pending_guard_receipt', 'unexpected device measurement status')
+                    result['performance'] = report['evidence']
+                else:
+                    samples = []
+                    for _ in range(case['min_samples']):
+                        adapter.synchronize(state)
+                        began = time.perf_counter_ns()
+                        actual = adapter.run(state)
+                        adapter.synchronize(state)
+                        samples.append((time.perf_counter_ns() - began) / 1e6)
+                        del actual
+                    raw = emission.save(output / 'samples.json', {'metric': 'cpu_wall_ms', 'samples_ms': samples})
+                    common = {key: context[key] for key in ('project_id', 'run_id', 'candidate_id', 'case_id', 'request_id', 'artifacts', 'evaluation_plan')}
+                    result['performance'] = dict(common, schema='operator-harness/performance@1',
+                        metric='cpu_wall_ms', raw_files=[emission.reference(store.root, raw)], samples_ms=samples)
         if context['diagnostics_required']:
-            result['diagnostic'] = collect_case(store, adapter, state, context, case, output / 'diagnostics')
+            with worker_timing.phase('diagnostics', context):
+                result['diagnostic'] = collect_case(store, adapter, state, context, case, output / 'diagnostics')
     return result
 
 
 def worker(store, context):
     """Runs only in the bounded child process; comparator and cleanup errors propagate."""
-    data, _ = searchctl.evidence.plan(store, context['evaluation_plan'])
-    adapter = load_module(store, data['execution']['adapter'], 'harness_adapter')
+    with worker_timing.observe_compiler(context, store.local(context['output']) / 'live-phases.json'):
+        return _run_cases(store, context)
+
+
+def _run_cases(store, context):
+    with worker_timing.phase('setup', context):
+        data, _ = searchctl.evidence.plan(store, context['evaluation_plan'])
+        adapter = load_module(store, data['execution']['adapter'], 'harness_adapter')
+        if context.get('operation') != 'collect-only':
+            reference = load_module(store, data['inputs']['reference'], 'harness_reference')
+            comparator = load_module(store, data['inputs']['comparator'], 'harness_comparator')
     root = store.local(context['output'])
     rows, diagnostics = [], []
     if context.get('operation') == 'collect-only':
@@ -120,8 +136,6 @@ def worker(store, context):
             result = measured_case(store, adapter, ctx, case, root / f'case-{index}', collection_plan)
             diagnostics.append(result['diagnostic'])
     else:
-        reference = load_module(store, data['inputs']['reference'], 'harness_reference')
-        comparator = load_module(store, data['inputs']['comparator'], 'harness_comparator')
         # Finish correctness for ALL cases before any timing, without retaining case buffers.
         for index, case in enumerate(data['cases']):
             ctx = dict(context, workspace_root=str(store.root), case_id=case['id'])
@@ -144,7 +158,7 @@ def worker(store, context):
     })
 
 
-def candidate(store, run_id, candidate_id, source, build, launch, parent_id):
+def candidate(store, run_id, candidate_id, source, build, launch, parent_id, strategy=None, strategy_file=None, origins=None):
     directory = store.records / 'runs' / run_id / 'candidates' / searchctl.identifier(candidate_id)
     artifacts = {key: store.reference(path) for key, path in (('source', source), ('build', build), ('launch', launch))}
     path = directory / 'CANDIDATE.md'
@@ -156,6 +170,36 @@ def candidate(store, run_id, candidate_id, source, build, launch, parent_id):
                               not tree['scheduling']['leases'][run_id]['released'],
                               'candidate writer run is settled or released')
             artifacts = {key: searchctl.scheduler.frozen_blob(store, ref) for key, ref in artifacts.items()}
+        searchctl.require(origins is None or strategy is not None, '--origins requires --strategy')
+        if strategy is not None or strategy_file is not None:
+            ids = case_strategies.plan_ids(store, run)
+            spec = (json.loads(store.local(strategy_file).read_bytes()) if strategy_file is not None
+                    else {'default': {'strategies': [strategy]}})
+            if origins is not None:
+                spec['default']['origins'] = origins
+            inherited = {}
+            if isinstance(spec, dict) and spec.get('inherit'):
+                searchctl.require(parent_id in tree['candidates'], 'inherit requires a registered parent')
+                inherited = case_strategies.load(store, tree['candidates'][parent_id]['manifest'])
+            if not ids:
+                ids = list(spec.get('cases', {})) if isinstance(spec, dict) else []
+                searchctl.require(ids, 'without an evaluation plan, declare explicit case IDs')
+            snapshot = case_strategies.resolve(spec, ids, inherited)
+            for row in snapshot['cases'].values():
+                if not parent_id and 'origins' not in row:
+                    row['origins'] = [candidate_id]
+                searchctl.require(all(origin == candidate_id or origin in tree['candidates']
+                                      for origin in row.get('origins', [])), 'unknown strategy origin candidate')
+            payload = searchctl.encoded(snapshot)
+            dest = store.records / 'snapshots' / searchctl.digest(payload) / 'case-strategies.json'
+            searchctl.atomic(dest, payload, immutable=True)
+            artifacts['case_strategies'] = store.reference(str(dest.relative_to(store.root)))
+        elif path.exists():
+            old = metadata(path.read_text())
+            if old.get('case_strategies'):
+                ref = {'path': old['case_strategies'], 'sha256': old['case_strategies_sha256']}
+                store.verify_ref(ref)
+                artifacts['case_strategies'] = ref
         record = {'contract': 'operator-harness/candidate@2', 'project_id': store.project_id,
                   'search_node_id': run['search_node_id'], 'candidate_id': candidate_id,
                   'producer_run': run_id, 'parent_candidate': parent_id or 'not_applicable'}
@@ -210,8 +254,12 @@ def evaluate(store, run_id, candidate_path, request_id, reservation=None, device
     recovering = context_path.is_file() and prior_request.is_file()
     with store.write(closing=recovering):
         if context_path.exists():
-            searchctl.require(json.loads(context_path.read_text(encoding="utf-8")) == context, 'evaluation request conflict')
+            saved_context = json.loads(context_path.read_text(encoding="utf-8"))
+            if 'tracing_enabled' in saved_context:
+                context['tracing_enabled'] = saved_context['tracing_enabled']
+            searchctl.require(saved_context == context, 'evaluation request conflict')
         else:
+            context['tracing_enabled'] = bool((store.workspace.load(store.project_id).get('tracing') or {}).get('enabled'))
             emission.save(context_path, context)
     spec = {'schema': 'operator-harness/process-request@2', 'project_id': store.project_id,
             'run_id': run_id, 'request_id': request_id, 'cwd': '.',
@@ -326,6 +374,10 @@ def main():
     for field in ('run', 'id', 'source', 'build', 'launch'):
         create.add_argument('--' + field, required=True)
     create.add_argument('--parent')
+    create.add_argument('--origins', nargs='+', help='complete retained candidate IDs for --strategy')
+    assignments = create.add_mutually_exclusive_group()
+    assignments.add_argument('--strategy', help='one strategy for all evaluation cases')
+    assignments.add_argument('--case-strategies', help='workspace-relative JSON declaration')
     args = parser.parse_args()
     try:
         store = searchctl.Store(args.workspace, args.project, args.owner)
@@ -333,7 +385,7 @@ def main():
             worker(store, json.loads(args.context.read_text(encoding="utf-8")))
             return 0
         if args.command == 'candidate':
-            result = candidate(store, args.run, args.id, args.source, args.build, args.launch, args.parent)
+            result = candidate(store, args.run, args.id, args.source, args.build, args.launch, args.parent, args.strategy, args.case_strategies, args.origins)
         else:
             result = evaluate(store, args.run, args.candidate, args.request,
                               {'pool': args.pool, 'amount': args.amount} if args.pool else None,

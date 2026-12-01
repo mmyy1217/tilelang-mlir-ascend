@@ -83,3 +83,11 @@ npx github:tile-ai/tilelang-mlir-ascend#harness uninstall --global --host codex
 ## 源码仓库开发模式
 
 源码仓库的 `.agents/skills/*` 软链接属于开发模式，直接随 `assets/skills/` 和 Git 更新。安装器在写清单前明确拒绝这种目录，`doctor` 会将其识别为 `source_linked_dev`；受管安装与升级必须使用文件副本。
+
+## 配套追踪引擎
+
+Harness 将[harness-tracer](https://github.com/mmyy1217/harness-tracer) 的固定版本打包为 Python 可执行归档 `harness-tracer.pyz`，与 `release.json` 一起纳入受管安装。用户确认开启时，enable.py 校验 SHA-256，将 CLI 放到工作区的版本专属目录，设置项目绑定，并返回已验证的实时链接。同一工作区的多个项目可共享该版本。升级或回滚受管技能后，对需要切换的项目再执行一次 enable.py；其他项目仍使用原来绑定的版本。
+
+维护者更新发行锁时运行 `python3 scripts/package_tracing.py <tracing源码仓库> <完整40位提交>`，将生成的包与清单一同提交。发行前运行 `python3 -m unittest discover -s tests -p 'test_tracing_hook.py'`，覆盖无全局 CLI 的首次启用、预览服务复用和存量账本同步。
+
+发布前运行 `python3 scripts/package_tracing.py --check <tracing源码仓库>`。检查从 release.json 指定的提交重建，与发行包逐字节比较，同时核对版本及摘要。检查不修改发行文件。

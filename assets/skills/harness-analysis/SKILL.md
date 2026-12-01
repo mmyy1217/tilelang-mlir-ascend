@@ -82,3 +82,5 @@ RESULT 记录具体候选与问题、确切输入身份、源码/测试/trace �
 协调者接收后，独立方案可按 [并行开发契约](../harness-resume/references/parallel-develop.md) 分配给不同 worktree 的 develop，分别实现并验证。analysis 不自行派发/改写兄弟候选；方案依赖或输入不可比时先顺序推进。
 
 较大实验前使用 [执行控制中的机制查重](../harness-resume/references/execution-control.md) 对照同机制成功/失败/关闭节点，保存 search-plan 的新增依据、可证伪条件、保留/淘汰标准及简化计划。已有叠加优化按预算选有价值的移除对照，收益相当时优先简单实现，不强制为凑表采集。
+
+开启 tracing 后，远端 sweep 每完成一批，将真实 stdout 或测量文件保存到本地 runs/<run_id>/ 下，立即执行 `searchctl.py --workspace <root> --project <project> --owner <owner> record-measurements <run_id> <candidate_id> <工作区相对路径>`。analysis 使用任务的输入候选。每行可输出 `case variant value unit`，或 JSON 行（case、variant、value、unit）。该命令同步未验收测量；正式验收仍走 evaluate 和 accept。

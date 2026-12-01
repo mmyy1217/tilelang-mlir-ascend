@@ -7,6 +7,7 @@
 - 每个项目有独立 `.workspace/<project>/search/tree.json`，绑定项目级目标契约。项目可包含多个算子及融合策略，operator 字段用于描述该探索对象或算子组；节点 scope 与 TASK 明确具体范围。不同任务的结果不可仅凭同项目归属混作一个基线。根目标改变时保留旧项目并建立新项目，不改写旧树身份。
 - 新的算子探索初始化 N0；已有任务在下一个安全边界接入。历史归属不明确时不臆造节点、循环或结论，原记录仍可读取。已有在途任务先按旧契约回收。
 - 先核对相关在途 run/job 与待接收结果。search@2 中 `select` 只改导航，后续任务按显式依赖和空间占用准入；关闭/停放节点须收尾其关联任务和 writer。search@1 切换策略前仍须接收或安全关闭树内全部 run。外部作业终态由宿主核实。
+- 每个 N 记录可独立验证或放弃的一项优化思路，C 记录具体实现。新建策略节点时，优先用 title 一句话写明对什么做了什么；optimization_category 填主要机制，如算法优化、分块优化、访存优化、流水优化、指令优化、并行调度。根据要验证的机制选一类；不确定可省略。完整预测、目标阈值和验证方法放在 hypothesis。N0 仅表示总目标时可以只写标题。
 - 同一假设继续原节点；新策略用 `add-node`，再 `select` 并记原因；回到旧分支同样 select。closed/parked 节点先用 node-status 重新 open。失败和无收益的分支保留。
 - TASK、RESULT、候选清单记录准确的 `search_node_id`；重测旧候选只新增 run，不复制候选或节点。一个 run 对应一次阶段调用，不强制固定数量的 run 构成完整 loop。
 - 树存引用和 SHA256，不复制候选代码。Hot 登记时将所引用的证据字节保存到 `.workspace/<project_id>/knowledge/evidence/<sha256>.snapshot`，并记录源路径供定位；校验以不可变快照为准，源 RESULT 的后续更新不影响历史 hot。STATE 链接树和当前节点，仍管理当前/最佳已验证候选；EXPERIMENTS 仍记录执行结果。切分支不会自动更换最佳候选、重置预算或提升验证状态。
@@ -47,12 +48,12 @@ python3 .agents/skills/harness-resume/scripts/searchctl.py --workspace . --proje
 每条操作带唯一 `event_id`。节点 ID、候选 ID、run ID、hot ID 独立。下例可各自保存为 operation.json；顺序依赖须先满足。
 
 ```json
-{"event_id":"e1","op":"add-node","id":"N1","parent":"N0","hypothesis":"减少重复访存","scope":"大 shape"}
+{"event_id":"e1","op":"add-node","id":"N1","parent":"N0","title":"复用输入块，减少重复加载","optimization_category":"访存优化","hypothesis":"若重复加载是瓶颈，复用输入块应降低每元素访存量和耗时","scope":"大 shape"}
 ```
 
 | op | 除 event_id、op 外的字段 | 约束 |
 | --- | --- | --- |
-| add-node | id, parent, hypothesis, scope | 父节点已存在；不改父关系 |
+| add-node | id, parent, hypothesis, scope | 可选 title、optimization_category；父节点已存在 |
 | select | id, reason | 目标节点 open；search@2 仅改导航，search@1 要求全部 run 收尾 |
 | node-status | id, status, reason | open / parked / closed；停放/关闭前收尾该节点的 run 及未释放 writer |
 | candidate | id, search_node_id, parent_candidate, manifest | parent_candidate 是已登记 ID 或 null；新 manifest 中对应字段为父候选 ID 或 not_applicable（可附 `: 原因` / `：原因`）；旧格式兼容父 manifest 路径 |

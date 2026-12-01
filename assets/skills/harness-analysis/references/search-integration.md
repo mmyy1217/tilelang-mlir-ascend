@@ -1,5 +1,7 @@
 # 诊断如何进入探索树
 
+派发前先区分策略节点和代码继承。改变优化假设时考虑新建策略节点，同一机制下的参数调整可复用已有节点。
+
 analysis 消费树中的机制历史，产出可接收的证据和实验提案；树与阶段的职责沿用 [搜索与知识](../../harness-resume/references/search-knowledge.md) 和 [执行控制](../../harness-resume/references/execution-control.md)。不创建独立的评分器、预算账本或第二棵树。
 
 ## 读取历史与确定归属
@@ -35,3 +37,5 @@ analysis 的 RESULT 始终保留原 TASK 归属。子节点创建/选择、新 r
 交付一个明确主推荐和剩余候选方向；只在收益可独立归因且输入可比较时建议并行 develop。analysis 不自行派发其他 agent、改写兄弟候选或切换策略。
 
 协调者按 [依赖队列](../../harness-resume/references/task-queue.md) 将 plan 转为工作项；一个 analysis 可指导多个 develop。后续 analysis 固定一个主候选和问题，按需读取多份冻结结果；可先分析已接收成员，也可显式等一组 settled 结果。它不读取仍在写入的候选目录，结果后来到达不能改当前输入。全组等待是编排决策，比较分组本身不形成屏障。
+
+创建策略节点时按 [搜索记录](../../harness-resume/references/search-knowledge.md) 填写给读者的短标题和主要优化类别，把可验证的预测留在 hypothesis。

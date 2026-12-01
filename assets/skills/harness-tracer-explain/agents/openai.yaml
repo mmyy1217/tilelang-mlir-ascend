@@ -1,0 +1,4 @@
+interface:
+  display_name: "Harness Tracer Explain"
+  short_description: "解读当前项目的优化策略、代码差异与实测取舍"
+  default_prompt: "使用 $harness-tracer-explain 根据项目证据解释优化结果。"

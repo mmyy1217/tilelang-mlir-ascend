@@ -1,5 +1,9 @@
 # 多项目定位、隔离与生命周期
 
+## 向用户反馈追踪入口
+
+协调者在项目已启用 tracing 后，将实时链接放进建档完成、开始或恢复工作、关键进展和最终交付的用户回复。开工先取链接再派发耗时任务。按 [harness-tracer-show](../../harness-tracer-show/SKILL.md) 使用本项目实际返回的 URL；只读状态用其 `--status` 模式。动态端口属于运行信息，保存在项目私有 tracing 目录，项目契约只维护验收条件与项目规则。
+
 ## 三个位置
 
 - `workspace_root`：用户当前使用的算子项目/工作目录，由各节点在运行时按目标仓库确定（技能本身可全局安装一次，或按项目本地安装）。不因位于 Git 子目录就自动改成 Git 根。
@@ -40,7 +44,17 @@ workspace/
       knowledge/hot/
 ```
 
-按需创建内容，不预填整套空文档。project.json 只放发现、归属和生命周期信息，STATE 保存开发进展，不在两处维护当前最佳候选。
+project.json 管理项目归属、生命周期及可选外部集成配置；STATE 保存开发进展，不在两处维护当前最佳候选。需要手动绑定已有的 `harness-tracer`（如 `harness-tracer` 的 `operator-harness` 适配）时，显式按项目开关，不因工作区已安装 CLI 而自动启用：
+
+```bash
+python3 .agents/skills/harness-new-project/scripts/projectctl.py \
+  --workspace . --project example --owner SESSION tracing enable \
+  [--command harness-tracer] [--trace-id harness-example] [--store-dir .workspace/example/tracing]
+python3 .agents/skills/harness-new-project/scripts/projectctl.py --workspace . --project example tracing status
+python3 .agents/skills/harness-new-project/scripts/projectctl.py --workspace . --project example --owner SESSION tracing disable
+```
+
+trace 存储目录必须位于项目私有目录 `.workspace/<project>/tracing`（或其子目录）下，保证生成产物留在 `.gitignore` 覆盖的私有区而不污染产品目录或项目权威账本；含路径分隔符的 `--command`（如相对路径或 `~/...`）统一按 `--workspace`（或 `~` 展开后）解析并用于状态检查、自动同步与重试命令。
 
 PROJECT 使用 [项目契约](project-contract.md) 与 [模板](../assets/templates/project.md)，定义开发与交付约定。其 draft/ready 表示计划完整性，与 project.json 的生命周期、环境可用性、测试结论及发布权限分别判断。
 

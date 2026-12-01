@@ -37,6 +37,17 @@ class RunToolsTest(unittest.TestCase):
                 'argv': [sys.executable, str(self.worker)],
                 'inputs': [{'path': 'worker.py', 'sha256': runner.projectctl.sha(self.worker)}]}
 
+    def test_traced_launch_without_registered_intent_stops_before_popen(self):
+        self.workspace.set_tracing('example', 'session', True, command=sys.executable)
+        store = runner.searchctl.Store(self.root, 'example', 'session')
+        store.init('fixture', 'contract', 'hypothesis', 'scope')
+        request = self.request('pass')
+        with patch.object(sys, 'platform', 'linux'), patch.object(subprocess, 'Popen') as popen:
+            receipt = execute_request(self.root, request)
+            popen.assert_not_called()
+        self.assertFalse(receipt['process_started'])
+        self.assertIn('matching request', receipt['error'])
+
     def control(self, runs=('d',), limit=1, unit='executions'):
         self.store = runner.searchctl.Store(self.root, 'example', 'session')
         self.store.init('fixture', 'fixture-contract', 'fixture', 'fixture')

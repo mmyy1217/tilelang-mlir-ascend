@@ -32,7 +32,7 @@ class ExecutionContractTest(unittest.TestCase):
 
     def setup_pipeline(self, bad=False, controlled=False, stage='develop',
                        performance='absolute', diagnostics=False, verify_diag=True,
-                       mode=None, parent=None, backend='cpu', adapter_extra='', cases=None, source_code=None):
+                       mode=None, parent=None, backend='cpu', adapter_extra='', cases=None, source_code=None, strategy=None):
         if controlled:
             authority = self.file('authority.md', 'Fixture CPU budget')
             self.f.apply('control-init', step_limit=4,
@@ -85,8 +85,30 @@ def diagnostics(state, case, output, context):
         self.f.apply('run', id='d', stage=stage, candidate_id=parent, search_node_id='N0', task=task, legacy=False)
         self.manifest = evaluate.candidate(
             self.store, 'd', 'C1', source,
-            self.file('build.json', '{}'), self.file('launch.json', '{}'), parent)['candidate']
+            self.file('build.json', '{}'), self.file('launch.json', '{}'), parent, strategy=strategy)['candidate']
         self.reservation = {'pool': 'cpu', 'amount': 5} if controlled else None
+
+    def test_candidate_without_strategy_keeps_original_contract(self):
+        self.setup_pipeline()
+        self.assertNotIn('case_strategies', self.store.load()['candidates']['C1'])
+
+    def test_strategy_snapshot_inherits_and_checks_case_coverage(self):
+        self.setup_pipeline(strategy='multiply', cases=[{'id': k, 'outputs': ['out'], 'min_samples': 2, 'max_latency_ms': 100}
+                                   for k in ('small', 'large')])
+        def register(key, spec):
+            return evaluate.candidate(self.store, 'd', key, self.prefix + 'candidate.py',
+                                      self.prefix + 'build.json', self.prefix + 'launch.json', 'C1',
+                                      strategy_file=self.file('strategies.json', json.dumps(spec)))
+        changed = {'strategies': ['multiply', 'tile'], 'params': {'rows': 2}, 'origins': ['C1', 'C2']}
+        register('C2', {'inherit': True, 'cases': {'small': changed}})
+        manifest = self.store.load()['candidates']['C2']['manifest']
+        self.assertEqual(evaluate.case_strategies.load(self.store, manifest),
+                         {'small': changed, 'large': {'strategies': ['multiply'], 'origins': ['C1']}})
+        with self.assertRaisesRegex(search.Invalid, 'missing strategy assignment'):
+            register('C3', {'cases': {'large': changed}})
+        self.assertNotIn('C3', self.store.load()['candidates'])
+        with self.assertRaisesRegex(search.Invalid, 'unknown strategy origin'):
+            register('C3', {'default': {'strategies': ['tile'], 'origins': ['absent']}})
 
     def execute_pipeline(self, request='cpu-1'):
         return evaluate.evaluate(self.store, 'd', self.manifest, request, self.reservation)

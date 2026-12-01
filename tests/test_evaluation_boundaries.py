@@ -1,4 +1,7 @@
 """CPU-only execution probes for evaluator binding, device finalization and case lifetime."""
+from contextlib import redirect_stdout
+from datetime import datetime
+import io
 import json
 import sys
 import unittest
@@ -79,6 +82,71 @@ class EvaluationBoundariesTest(unittest.TestCase):
                        raw_files=[t.store.reference(t.file('guard.log', 'CPU fixture: released without conflict'))])
         receipt.update(changes)
         return t.file(name, json.dumps(receipt))
+
+    def test_activity_boundaries_are_paired_and_idempotent(self):
+        self.t.setup_pipeline()
+        store = self.t.store
+        start = dict(event_id='activity-review-start', op='run-activity', run_id='d',
+                     id='review', state='start', label='检查测量结果')
+        end = dict(event_id='activity-review-end', op='run-activity', run_id='d', id='review', state='end')
+        with self.assertRaisesRegex(search.Invalid, 'matching start'):
+            store.apply(end)
+        self.assertEqual(store.apply(start)['events'], store.apply(start)['events'])
+        with self.assertRaisesRegex(search.Invalid, 'new ID'):
+            store.apply(dict(start, event_id='different'))
+        self.assertEqual(store.apply(end)['events'], store.apply(end)['events'])
+
+    def captured_worker(self, bad=False, tracing=True):
+        t = self.t
+        t.setup_pipeline(bad=bad, adapter_extra="""
+import logging
+logger = logging.getLogger('tilelang.jit.kernel')
+original_run = run
+compiled = False
+def run(state):
+    global compiled
+    if not compiled:
+        old_level = logger.level
+        try:
+            logger.setLevel(logging.INFO)
+            logger.info('TileLang begins to compile kernel `k`')
+            logger.info('TileLang completes to compile kernel `k`')
+        finally:
+            logger.setLevel(old_level)
+        compiled = True
+    return original_run(state)
+""")
+        candidate = t.store.reference(t.manifest)
+        ctx = dict(tracing_enabled=tracing, project_id='example', run_id='d', request_id='test-phases', candidate_id='C1',
+                   candidate=candidate, operation='initial-and-validate', diagnostics_required=False,
+                   artifacts={k: t.store.reference(t.store.value(candidate, k)) for k in ('source', 'build', 'launch')},
+                   output=t.prefix + 'phase-evaluation', evaluation_plan=t.store.load()['runs']['d']['evaluation_plan'])
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            evaluate.worker(t.store, ctx)
+        return [json.loads(line.split(' ', 1)[1]) for line in stdout.getvalue().splitlines()
+                if line.startswith('HARNESS_PHASE_V1 ')]
+
+    def test_disabled_worker_emits_no_timing(self):
+        self.assertEqual(self.captured_worker(tracing=False), [])
+
+    def test_worker_phase_records_cover_real_cases_and_nested_compile(self):
+        rows = self.captured_worker()
+        self.assertEqual([r['phase'] for r in rows],
+                         ['setup', 'prepare', 'compile', 'accuracy', 'cleanup', 'prepare', 'benchmark', 'cleanup'])
+        for row in rows:
+            self.assertEqual((row['project_id'], row['run_id'], row['request_id']), ('example', 'd', 'test-phases'))
+            self.assertEqual(row['case_id'], None if row['phase'] == 'setup' else 'one')
+            self.assertEqual(row['status'], 'completed')
+            wall = datetime.fromisoformat(row['ended_at']) - datetime.fromisoformat(row['started_at'])
+            self.assertAlmostEqual(row['duration_s'], wall.total_seconds(), delta=0.1)
+        compile_span, accuracy = rows[2:4]
+        self.assertLessEqual(accuracy['started_at'], compile_span['started_at'])
+        self.assertLessEqual(compile_span['ended_at'], accuracy['ended_at'])
+
+    def test_worker_failed_accuracy_skips_benchmark_span(self):
+        rows = self.captured_worker(bad=True)
+        self.assertEqual([r['phase'] for r in rows], ['setup', 'prepare', 'compile', 'accuracy', 'cleanup'])
 
     def test_new_plan_cannot_omit_or_empty_execution(self):
         original = self.t.file

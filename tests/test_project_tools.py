@@ -34,6 +34,17 @@ class ProjectTest(unittest.TestCase):
         path.write_text(json.dumps(data))
         return filename
 
+    def test_traced_close_requires_acknowledged_timeline_gaps(self):
+        self.ws.set_tracing('first', 'session1', True, command=sys.executable)
+        report = self.ws.local('first', 'runs/orphan/RESULT.md')
+        report.parent.mkdir(parents=True)
+        report.write_text('completed')
+        self.ws.begin_close('first', 'session1', 'archived')
+        with self.assertRaisesRegex(project.Invalid, 'missing_timeline_runs'):
+            self.ws.finish_close('first', 'session1', self.checkpoint())
+        result = self.ws.finish_close('first', 'session1', self.checkpoint(missing_timeline_runs=['orphan']))
+        self.assertEqual(result['status'], 'archived')
+
     def repo(self):
         repo = self.root / 'original'
         repo.mkdir()

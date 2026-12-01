@@ -7,6 +7,8 @@
 - candidate_id: {{项目内唯一候选编号}}
 - producer_run: {{产生此候选的 run/TASK}}
 - parent_candidate: {{父候选 ID；初版写 not_applicable}}
+- case_strategies: {{可选；显式声明策略时生成的快照路径，否则省略这两行}}
+- case_strategies_sha256: {{策略快照 SHA256}}
 - task_contract: {{需求路径、修订、摘要}}
 - source_sha256: {{实际源码快照或源码文件清单的 SHA256}}
 - build_sha256: {{构建产物/编译配置清单的 SHA256}}

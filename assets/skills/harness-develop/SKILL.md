@@ -47,6 +47,8 @@ description: 根据已明确的算子契约编写、修复或优化昇腾 TileLa
 
 ## 固定候选并立即验证
 
+启用 tracing 时，执行器按 case 记录精度、测速及可观测的 JIT 编译。远端工作目录使用本次安装的完整 develop/scripts。自定义筛查、拷贝或热缓存对照等辅助请求在 runctl 请求中填写可读的 `purpose`，例如“同卡交错比较 C2 和 C3 热缓存延迟”。在实际执行区间使用[阶段计时](references/validation-protocol.md#评测阶段计时)，保留日志和进程回执。协调者按[执行记录](../harness-resume/references/execution-records.md#记录评测进程外的时间)记录评测进程外的实际活动，交接时说明仍缺边界的时段。
+
 首次候选进入设备验证前完成项目检查计划中适用的低成本项，按 [PRECHECK 模板](assets/templates/precheck.md) 保存输入身份、实际命令、判定与日志；后续只重跑受改动影响的检查。失败/未运行/工具缺失不写通过，自动修复改动后重新固定候选。CPU 可发现的集成错误先修复；必须先设备诊断的例外在 TASK 说明范围，不将诊断当发布验收。高成本检查仍受环境和预算约束。
 
 在 `.workspace/<project>/runs/<实验编号>/` 保存 [证据记录](../harness-resume/references/execution-records.md)：候选源码快照或 commit 加补丁、依赖/配置摘要、参考/case/协议身份、命令和日志、编译产物及入口/ABI/launch 信息。多 kernel 算子记录整条调用链；JIT 首次运行会触发的编译也计入预算与记录。
@@ -88,3 +90,9 @@ RESULT 同时交付实现与测试结果，分别标注编译、精度、性能�
 新 TASK/RESULT 按 [结构化验收](../harness-resume/references/execution-control.md) 使用 @4，注册前固定 evaluation_plan。使用 [评测入口](references/evaluation-runner.md) 执行冻结适配器，自动生成逐 case 证据和 RESULT 草稿。正式接收前核对程序检查、科学内容、job/资源及未测边界。范围变化需要新任务时先安全 close-run，不能改冻结任务或把失败称为通过。
 
 已有本地前台命令可使用 [本地 runner](references/local-runner.md) 保留意图、日志和退出回执；真实设备执行仍使用已核实适配。进程回执不等于设备或性能验收。
+
+登记候选时，在 CANDIDATE.md 元数据块之后用第一句说明本版相对父候选改了什么、为何可能改善目标阶段。保留确切的 parent_candidate 和 search_node_id。
+
+能确认代码的实际分派时，可用 `--strategy` 或 `--case-strategies` 冻结逐用例策略分配，按[候选登记说明](../harness-develop/references/evaluation-runner.md)填写。
+
+开启 tracing 后，远端 sweep 每完成一批，将真实 stdout 或测量文件保存到本地 runs/<run_id>/ 下，立即执行 `searchctl.py --workspace <root> --project <project> --owner <owner> record-measurements <run_id> <candidate_id> <工作区相对路径>`。analysis 使用任务的输入候选。每行可输出 `case variant value unit`，或 JSON 行（case、variant、value、unit）。该命令同步未验收测量；正式验收仍走 evaluate 和 accept。

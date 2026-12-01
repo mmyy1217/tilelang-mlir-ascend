@@ -65,3 +65,7 @@ description: 从项目记录接续 Operator Harness 算子任务，支持同一�
 新项目按 [依赖队列](references/task-queue.md) 在安全边界启用 search@2，analysis/develop 逐项入队、冻结输入和准入；编排 agent 自主决定等全部结果还是先分析已接收候选。多个方向使用独立 worktree、build/JIT/cache 和 run 输出，共享设备排队。结果接收后确认 writer/job 停止，再释放空间供新任务复用。共享记录仍由单一协调者更新；search@1 在途项目保持 [旧批次契约](references/parallel-develop.md)，不自动迁移。
 
 新任务同时读取 [执行控制契约](references/execution-control.md)：@4 结构化验收、工具身份、失败关闭和控制对账。需要改变冻结范围时先安全结束原 run，再建立关联任务；不把 close-run 当作 accept。当前候选/最佳候选选择保持证据条件，旧规则结果单独标注。
+
+恢复已启用 tracing 的项目时，协调者在第一条开工消息和节点交付回复里给出项目实时链接。获取与复用方式见 [实时追踪指引](../harness-tracer-show/SKILL.md)。
+
+启用 tracing 后，远端执行前先登记 run 与 request intent。手工 SSH 提交须先运行 `searchctl.py --workspace <root> --project <id> remote-preflight <run_id> <request_id>`，检查失败就停止提交。交付前执行同一项目的 `searchctl.py ... check`，将 `missing_timeline_runs` 列入交付缺口。会话恢复数据仅作为补充证据。

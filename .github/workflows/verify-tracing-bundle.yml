@@ -1,0 +1,54 @@
+name: Verify bundled harness-tracer
+on:
+  pull_request:
+    paths:
+      - assets/skills/harness-tracer-show/assets/harness-tracer.pyz
+      - assets/skills/harness-tracer-show/assets/release.json
+      - scripts/package_tracing.py
+      - .github/workflows/verify-tracing-bundle.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read locked source revision
+        id: release
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          lock = json.loads(Path('assets/skills/harness-tracer-show/assets/release.json').read_bytes())
+          commit = lock['commit']
+          if not re.fullmatch('[0-9a-f]{40}', commit):
+              raise ValueError('expected a full Git commit in release.json')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('commit=' + commit, file=output)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: mmyy1217/harness-tracer
+          ref: ${{ steps.release.outputs.commit }}
+          path: tracing-source
+          persist-credentials: false
+      - run: python3 scripts/package_tracing.py --check tracing-source
+
+  windows-live-preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify live batch publication with the bundled tracer
+        working-directory: tests
+        env:
+          PYTHONUTF8: '1'
+        run: >-
+          python -m unittest
+          test_tracing_hook.TracingHookTest.test_measurement_batch_updates_same_live_url_before_acceptance
+          test_tracing_hook.TracingHookTest.test_live_worker_phase_and_file_only_refresh

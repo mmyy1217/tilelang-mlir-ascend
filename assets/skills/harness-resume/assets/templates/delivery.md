@@ -4,6 +4,7 @@
 - project_id: {{与 project.json 一致}}
 - delivery_id: {{本项目内唯一 ID}}
 - project_contract: {{PROJECT 修订、快照路径与 SHA-256}}
+- candidate_id: {{交付对应的候选 ID，无候选时填 not_applicable}}
 - delivery_kind: {{报告 / 本地实现 / draft PR或MR / 可合入候选等约定形态}}
 - readiness: {{ready / partial / blocked；不能代替下面逐项结论或发布授权}}
 

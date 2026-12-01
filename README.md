@@ -62,6 +62,8 @@ npx github:tile-ai/tilelang-mlir-ascend#harness doctor
 
 安装器只负责复制受管技能、追加宿主指令区块并记录 `manifest.json`，**不会提前绑定或创建 `.workspace/`，也不会静默修改共享 `.gitignore`**。重复安装具有幂等性；检测到冲突或用户本地修改时会提前拒绝并保留原文件。升级、中断恢复、回滚与卸载命令见 [安装与升级说明](docs/installation-upgrades.md)。若直接在本仓库内开发，`.agents/skills/` 已通过软链接指向 `assets/skills/`，无需再运行安装器。
 
+受管技能中包含可选的白盒追踪入口 `$harness-tracer-show`（随包提供 [harness-tracer](https://github.com/mmyy1217/harness-tracer) 的固定版本，确认开启时安装）。
+
 ### 2. 开启第一个算子任务
 
 在目标算子仓库打开你的 coding agent（若刚安装完未看到新技能，先重启会话），按场景选择入口（各节点会在当前仓库下独立管理 `.workspace/`；首次在 Git 仓库或 linked worktree 创建 `.workspace/` 时，推荐执行 `echo ".workspace/" >> "$(git rev-parse --path-format=absolute --git-path info/exclude)"` 做本地忽略，避免污染团队共享 `.gitignore`）：
@@ -75,6 +77,8 @@ npx github:tile-ai/tilelang-mlir-ascend#harness doctor
   $harness-onboard 梳理当前仓库里的算子代码与测试入口，建立后续优化计划。
   ```
 
+> 在 `$harness-new-project` / `$harness-onboard` 的初期追问收敛阶段，Agent 会单独一轮询问是否开启 `harness-tracer` 白盒 DAG 与时间线追踪（默认推荐开启；用户确认一次后自动安装或复用固定版 CLI、启用并返回实时链接，无需联网）。你也可以在任意阶段直接调用 `$harness-tracer-show` 手动安装/开启、查看离线页面路径、启动实时预览、升级或关闭。
+
 ### 3. 日常推进与接续
 
 初始化完成后，按下面的常用入口日常推进与接续即可：
@@ -85,6 +89,8 @@ npx github:tile-ai/tilelang-mlir-ascend#harness doctor
 | 稳妥推进一个节点 | `$harness-next` | 直接执行当前推荐的一个节点并更新记录，完成后返回 |
 | 在预算内连续自动迭代 | `$harness-automatic` | 在既有目标与步数/预算上限内连续协调 `analysis → develop` 循环 |
 | 新会话接续或人工切入 | `$harness-resume` | 恢复 `STATE.md`、当前 TASK 与优化历史后继续工作 |
+| 打开白盒 DAG 与时间线 | `$harness-tracer-show` | 复用或打开当前项目的实时窗口 |
+| 解读实验取舍 | `$harness-tracer-explain` | 核对策略、父版 Diff、性能目标与交付证据 |
 
 ---
 
@@ -130,6 +136,7 @@ flowchart TD
 | `$harness-next` | 直接推进当前推荐的一个节点并更新状态 |
 | `$harness-automatic` | 在目标与预算内连续协调推进（默认每批最多 8 步，可随时暂停恢复） |
 | `$harness-resume` | 跨会话恢复上下文、交接检查点与任务状态 |
+| `$harness-tracer-show` | 按项目开启/关闭可选的 `harness-tracer` 白盒 DAG 与时间线追踪、查看离线页面、实时预览与配套版本切换 |
 | `$harness-archive-project` / `$harness-restore-project` | 冻结/归档项目现场，以及后续检查恢复 |
 
 ### 2. 五个核心执行节点

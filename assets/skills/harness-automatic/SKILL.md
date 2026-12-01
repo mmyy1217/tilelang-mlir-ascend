@@ -5,9 +5,13 @@ description: 在当前 Operator Harness 任务与预算内连续选择、执行�
 
 # Harness Automatic
 
+策略节点的选择见 [分析与搜索](../harness-analysis/references/search-integration.md)。
+
 按 [项目管理契约](../harness-new-project/references/project-management.md) 选择项目并核对写入归属；从 STATE 和当前 TASK 接续。
 
 这是当前宿主内的自动运行模式，不是定时任务或脱离会话的后台服务。用户调用后直接开始；不要每完成一个节点就再次询问是否继续。沿用已确定的目标、各侧环境和权限，自动模式不扩大它们。
+
+启动或恢复自动运行时，先按 [实时追踪回复入口](../harness-tracer-show/SKILL.md) 获取已启用项目的链接。**在耗时执行前**将第一步和可点击的实时链接一起发给用户。里程碑和最终回复继续附这个项目的链接。
 
 ## 建立或恢复控制记录
 
@@ -55,3 +59,7 @@ status 查询只读，不改变循环。用户请求 next 时先持久化切换�
 新批次在安全边界按 [执行控制](../harness-resume/references/execution-control.md) 初始化 control，复用既有明确额度；不因采用工具重问已有许可。程序在五节点准入时计 run 步数；AUTOMATIC 另记宿主控制动作总计数和程序水位，启动前同时核对两类上限。设备/仿真动作前 control-reserve/control-job 保存意图，观测与结算使用稳定事件 ID。AUTOMATIC/RESOURCE_USAGE/STATE 引用同一事实源，旧在途任务先按旧契约收尾再接入，不批量迁移。启动/接收前运行只读 reconcile；暂停先落 control-pause 再通知执行者。工具不能自动观测所有宿主控制动作、测量 agent 消耗或替宿主查询远端；run 步数不替代宿主的问询/恢复等总控制步骤。
 
 成员无法继续但已安全收尾时允许 close-run，失败结论保留；随后核实并 release-workspace。依赖 accepted 的后继仍阻塞，显式失败诊断或等待 settled 的汇总可继续。新项目在首次 analysis/develop 前启用 search@2，已有项目只在安全边界升级。使用工具不扩大目标、额度或发布权限。
+
+远端提交和交付缺口检查见 [恢复与执行](../harness-resume/SKILL.md)。
+
+开启 tracing 后，远端 sweep 每完成一批，将真实 stdout 或测量文件保存到本地 runs/<run_id>/ 下，立即执行 `searchctl.py --workspace <root> --project <project> --owner <owner> record-measurements <run_id> <candidate_id> <工作区相对路径>`。analysis 使用任务的输入候选。每行可输出 `case variant value unit`，或 JSON 行（case、variant、value、unit）。该命令同步未验收测量；正式验收仍走 evaluate 和 accept。
